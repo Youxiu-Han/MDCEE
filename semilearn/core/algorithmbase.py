@@ -3,7 +3,7 @@ import contextlib
 import numpy as np
 from inspect import signature
 from collections import OrderedDict
-from sklearn.metrics import accuracy_score, balanced_accuracy_score, precision_score, recall_score, f1_score, \
+from sklearn.metrics import accuracy_score, precision_score, recall_score, f1_score, \
     confusion_matrix, roc_auc_score, roc_curve, auc
 
 import torch
@@ -400,183 +400,53 @@ class AlgorithmBase:
         self.call_hook("after_run")
     
       
+    @torch.no_grad()
     def evaluate(self, eval_dest='eval', return_logits=False):
-        """
-        evaluation function
-        """
-        # self.model.eval()
-        # self.ema.apply_shadow()
-        # self.v_prompt_learner.eval()
+        """Use one ensemble prediction per image for ID accuracy and MSP AUROC."""
+        targets, batches = [], []
+        modes = self.model_1.training, self.model_2.training
         self.model_1.eval()
         self.model_2.eval()
         self.ema_1.apply_shadow()
         self.ema_2.apply_shadow()
-        eval_loader = self.loader_dict[eval_dest]
-        # for OOD dectection
-        id_loader = self.loader_dict['id_dset']
-        ood_loader = self.loader_dict['ood_dset']
-
-        total_loss = 0.0
-        total_num = 0.0
-        y_true = []
-        y_pred = []
-        # y_probs = []
-        y_logits = []
-        visual_features = []
-        visual_labels = []
-
-        id_logits = []
-        id_labels = []  # ID标签（ID = 1）
-        ood_logits = []
-        ood_labels = []  # OOD标签（OOD = 0）
-        to_np = lambda x: x.data.cpu().numpy()
-        concat = lambda x: np.concatenate(x, axis=0)
-        id_scores, ood_scores = [], []
-        aurocs = []
-
-        with torch.no_grad():
-            for data in id_loader:
+        try:
+            for data in self.loader_dict[eval_dest]:
                 x = data['x_lb']
-                y = data['y_lb']
-
                 if isinstance(x, dict):
                     x = {k: v.cuda(self.gpu) for k, v in x.items()}
                 else:
                     x = x.cuda(self.gpu)
-                y = y.cuda(self.gpu)
-                
-                # Model 1: 原始文本
-                outputs_1 = self.model_1(x, None, labels=None, use_enhanced_text=False, update_cache=False)
-                # Model 2: 增强文本
-                outputs_2 = self.model_2(x, None, labels=None, use_enhanced_text=True, update_cache=False)
-                
-                logits_1 = outputs_1['logits']
-                logits_2 = outputs_2['logits']
-                logits = logits_2
-                smax = to_np(F.softmax(logits / 1, dim=-1))
-                id_scores.append(-np.max(smax, axis=1))
-                
+                out1 = self.model_1(x, labels=None, use_enhanced_text=False, update_cache=False)
+                out2 = self.model_2(x, labels=None, use_enhanced_text=True, update_cache=False)
+                logits = (out1['logits'] + out2['logits']) / 2
+                batches.append(logits.float().cpu())
+                targets.append(data['y_lb'].cpu())
+        finally:
+            self.ema_1.restore()
+            self.ema_2.restore()
+            self.model_1.train(modes[0])
+            self.model_2.train(modes[1])
 
-            for data in ood_loader:
-                x = data['x_lb']
-                y = data['y_lb']
-
-                if isinstance(x, dict):
-                    x = {k: v.cuda(self.gpu) for k, v in x.items()}
-                else:
-                    x = x.cuda(self.gpu)
-                y = y.cuda(self.gpu)
-                
-                # Model 1: 原始文本
-                outputs_1 = self.model_1(x, None, labels=None, use_enhanced_text=False, update_cache=False)
-                # Model 2: 增强文本
-                outputs_2 = self.model_2(x, None, labels=None, use_enhanced_text=True, update_cache=False)
-                
-                logits_1 = outputs_1['logits']
-                logits_2 = outputs_2['logits']
-                logits = (logits_1 + logits_2) / 2
-                smax = to_np(F.softmax(logits / 1, dim=-1))
-                ood_scores.append(-np.max(smax, axis=1))
-        in_score = concat(id_scores)
-        out_score = concat(ood_scores)
-        measures = get_measures(-in_score, -out_score)
-        aurocs.append(measures)
-        auroc = np.mean(aurocs)
-        print('auroc', auroc)
-       
-
-        with torch.no_grad():
-            for data in eval_loader:
-                x = data['x_lb']
-                y = data['y_lb']
-                
-                if isinstance(x, dict):
-                    x = {k: v.cuda(self.gpu) for k, v in x.items()}
-                else:
-                    x = x.cuda(self.gpu)
-                y = y.cuda(self.gpu)
-
-                num_batch = y.shape[0]
-                total_num += num_batch
-                
-                # Model 1: 使用原始文本
-                outputs_1 = self.model_1(
-                    x, 
-                    None,
-                    labels=None,  # 评估时不需要labels
-                    use_enhanced_text=False,  # 使用原始文本
-                    update_cache=False  # 不更新cache
-                )
-                
-                # Model 2: 使用增强文本
-                outputs_2 = self.model_2(
-                    x, 
-                    None,
-                    labels=None,
-                    use_enhanced_text=True,  # 使用增强文本
-                    update_cache=False
-                )
-                
-                logits_1 = outputs_1['logits']
-                logits_2 = outputs_2['logits']
-                token_index = outputs_1['token_index']
-                w = PadPrompter(self.args)(x, token_index, self.args.topk_patches)
-                
-                logits = (logits_1 + logits_2) / 2
-                # ### t-sne visualization
-                # visual_features.append(logits.cpu())
-                # visual_labels.append(y.cpu())
-                # ### t-sne visualization
-                # loss = F.cross_entropy(logits, y, reduction='mean')
-                y_true.extend(y.cpu().tolist())
-                y_pred.extend(torch.max(logits, dim=-1)[1].cpu().tolist())
-                y_logits.append(logits.cpu().numpy())
-                # y_probs.append(torch.softmax(logits, dim=-1).cpu().numpy())
-                # total_loss += loss.item() * num_batch
-        
-        y_true = np.array(y_true)
-
-        # closed_mask = y_true < self.num_classes
-        # open_mask = y_true >= self.num_classes
-        # y_true[open_mask] = self.num_classes
-        
-        # closed_mask = y_true >= 0
-        # open_mask = y_true < 0
-        closed_mask = y_true < self.num_classes
-        open_mask = y_true >= self.num_classes
-        y_true[open_mask] = self.num_classes
-        y_pred = np.array(y_pred)
-        y_logits = np.concatenate(y_logits)
-        print('closed', len(y_true[closed_mask]))
-        print('test_num', len(y_pred))
-
-        top1 = accuracy_score(y_true[closed_mask], y_pred[closed_mask])
-        balanced_top1 = balanced_accuracy_score(y_true, y_pred)
-        # top1 = accuracy_score(y_true, y_pred)
-        # balanced_top1 = balanced_accuracy_score(y_true, y_pred)
-        # precision = precision_score(y_true, y_pred, average='macro')
-        # recall = recall_score(y_true, y_pred, average='macro')
-        # F1 = f1_score(y_true, y_pred, average='macro')
-        print("top1:", top1)
-        print('balanced_top1', balanced_top1)
-        if self.num_classes <= 10:
-            cf_mat = confusion_matrix(y_true, y_pred, normalize='true')
-            self.print_fn('confusion matrix:\n' + np.array_str(cf_mat))
-        # self.ema.restore()
-        # self.model.train()
-        self.ema_1.restore()
-        self.ema_2.restore()
-        self.model_1.train()
-        self.model_2.train()
-
-        # eval_dict = {eval_dest + '/loss': total_loss / total_num, eval_dest + '/top-1-acc': top1,
-        #              eval_dest + '/balanced_acc': balanced_top1, eval_dest + '/precision': precision,
-        #              eval_dest + '/recall': recall, eval_dest + '/F1': F1}
-
-        eval_dict = {eval_dest + '/loss': total_loss / total_num, eval_dest + '/top-1-acc': top1, eval_dest + '/balanced_acc': balanced_top1}
-
+        logits = torch.cat(batches)
+        if logits.shape[1] != self.num_classes or not torch.isfinite(logits).all():
+            raise ValueError("Expected finite logits for each ID class")
+        confidence = logits.softmax(dim=1).amax(dim=1).numpy()
+        closed_pred = logits.argmax(dim=1).numpy()
+        labels = torch.cat(targets).numpy()
+        known = (labels >= 0) & (labels < self.num_classes)
+        if not known.any() or known.all():
+            raise ValueError("Open-set evaluation requires both ID and OOD samples")
+        # Checkpoint selection still uses closed-set accuracy on ID samples.
+        top1 = accuracy_score(labels[known], closed_pred[known])
+        auroc = get_measures(confidence[known], confidence[~known])
+        print("top1:", top1, "auroc:", auroc)
+        eval_dict = {
+            eval_dest + '/loss': 0.0,
+            eval_dest + '/top-1-acc': top1,
+            eval_dest + '/auroc': auroc,
+        }
         if return_logits:
-            eval_dict[eval_dest + '/logits'] = y_logits
+            eval_dict[eval_dest + '/logits'] = logits.numpy()
         return eval_dict
 
     def get_save_dict(self):

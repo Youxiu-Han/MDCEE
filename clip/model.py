@@ -235,13 +235,8 @@ class Transformer(nn.Module):
         self.layers = layers
         # self.resblocks = nn.Sequential(*[ResidualAttentionBlock(width, heads, attn_mask) for _ in range(layers)])
         self.resblocks = nn.Sequential(*[ResidualAttentionBlock(width, heads, attn_mask) for _ in range(layers)])
-    def forward(self, x: torch.Tensor, embedded_feat):
-        # return self.resblocks(x)
+    def forward(self, x: torch.Tensor):
         for i in range(self.layers):
-            if embedded_feat is not None:
-                if i in range(0, 7):
-                    suffix = x[1:, :, :]
-                    x = torch.cat([embedded_feat.unsqueeze(0), suffix], dim=0)
             x, q, k, v = self.resblocks[i](x)
         return x, q, k, v
 
@@ -281,7 +276,7 @@ class VisionTransformer(nn.Module):
     #         x = x @ self.proj
 
     #     return x
-    def forward(self, x: torch.Tensor, embeedd_feat):
+    def forward(self, x: torch.Tensor):
         x = self.conv1(x)  # shape = [*, width, grid, grid]
         hw_shape = (x.shape[2], x.shape[3])
         x = x.reshape(x.shape[0], x.shape[1], -1)  # shape = [*, width, grid ** 2]
@@ -291,7 +286,7 @@ class VisionTransformer(nn.Module):
         x = self.ln_pre(x)
 
         x = x.permute(1, 0, 2)  # NLD -> LND
-        x, q, k, v = self.transformer(x, embeedd_feat)
+        x, q, k, v = self.transformer(x)
         x = x.permute(1, 0, 2)  # LND -> NLD
         q = q.permute(1, 0, 2)
         k = k.permute(1, 0, 2)
