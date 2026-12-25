@@ -398,7 +398,6 @@ class TextMatch(AlgorithmBase):
                 # Model 1: 使用原始文本，更新cache
                 outputs_1 = self.model_1(
                     inputs, 
-                    None,  
                     #labels=labels_all,  # 只用有标签样本更新
                     labels=labels_for_cache,  # 用有标签样本和高置信度更新cache
                     use_enhanced_text=False,  # 使用原始COOP文本
@@ -408,7 +407,6 @@ class TextMatch(AlgorithmBase):
                 # Model 2: 使用增强文本，不更新cache
                 outputs_2 = self.model_2(
                     inputs, 
-                    None,
                     labels=None,  # 不需要labels（不做类级别选择）
                     use_enhanced_text=True,  # 使用cache增强的文本
                     update_cache=False  # 不更新cache
