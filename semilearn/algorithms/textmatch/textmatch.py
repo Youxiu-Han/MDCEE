@@ -131,8 +131,6 @@ class TextMatch(AlgorithmBase):
         self.dist_align = args.dist_align
         self.p_cutoff = args.p_cutoff
         self.q_cutoff = args.q_cutoff
-        self.lambda_mb = args.mb_loss_ratio
-        self.lambda_op = args.op_loss_ratio
         self.cache_warmup_iter = args.cache_warmup_iter  # cache warmup迭代数
         # 监督对比学习参数
         self.use_supcon = args.use_supcon  # 是否使用监督对比学习
@@ -332,29 +330,25 @@ class TextMatch(AlgorithmBase):
         
         return loss
 
+    def _build_pair(self, build_backbone):
+        def build_branch():
+            return TextMatchNet(build_backbone(), num_classes=self.num_classes, args=self.args,
+                                use_pl="", num_ctx=16, use_adapter=True)
+
+        first, second = build_branch(), build_branch()
+        # Share only the cache (including alignment and fusion), not the backbones.
+        second.coop_model.class_cache = first.coop_model.class_cache
+        return first, second
+
     def set_model(self):
-        model = super().set_model()  # backbone
-        model_dict={
-            'model_1': TextMatchNet(model, num_classes=self.num_classes, args=self.args, use_pl="", num_ctx=16, use_adapter=True),
-            'model_2': TextMatchNet(model, num_classes=self.num_classes, args=self.args, use_pl="", num_ctx=16, use_adapter=True)
-            }
-        # 让 Model 2 共享 Model 1 的 cache（Model 1 更新 cache，Model 2 使用增强文本）
-        model_dict['model_2'].coop_model.class_cache = model_dict['model_1'].coop_model.class_cache
-        return model_dict
+        first, second = self._build_pair(super().set_model)
+        return {'model_1': first, 'model_2': second}
 
     def set_ema_model(self):
-        ema_model = self.net_builder(num_classes=self.num_classes)
-        ema_model_1 = TextMatchNet(ema_model, num_classes=self.num_classes, args=self.args, use_pl="", num_ctx=16, use_adapter=True)
-        ema_model_2 = TextMatchNet(ema_model, num_classes=self.num_classes, args=self.args, use_pl="", num_ctx=16, use_adapter=True)
-        ema_model_1.load_state_dict(self.model_1.state_dict())
-        ema_model_2.load_state_dict(self.model_2.state_dict())
-        # 让 EMA Model 2 共享 EMA Model 1 的 cache
-        ema_model_2.coop_model.class_cache = ema_model_1.coop_model.class_cache
-        ema_model_dict = {
-            'ema_model_1': ema_model_1, 
-            'ema_model_2': ema_model_2
-            }
-        return ema_model_dict
+        first, second = self._build_pair(lambda: self.net_builder(num_classes=self.num_classes))
+        first.load_state_dict(self.model_1.state_dict())
+        second.load_state_dict(self.model_2.state_dict())
+        return {'ema_model_1': first, 'ema_model_2': second}
 
     def train_step(self, x_lb, y_lb, x_ulb_w, x_ulb_s, y_ulb=None):
         num_lb = y_lb.shape[0]

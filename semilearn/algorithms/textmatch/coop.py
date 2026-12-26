@@ -30,7 +30,7 @@ class ClassWiseCache(nn.Module):
             'cache', 
             F.normalize(torch.randn(num_classes, feature_dim), dim=-1)
         )
-        self.register_buffer('count', torch.zeros(num_classes))
+        self.register_buffer('count', torch.zeros(num_classes, dtype=torch.long))
         
         # 特征对齐模块（将视觉token对齐到文本空间）
         # 使用LayerNorm代替BatchNorm，避免小batch size下的不稳定问题
@@ -389,6 +389,7 @@ class CustomCLIP(nn.Module):
         
         # 11. 计算logits
         if not use_enhanced_text:
+            # Keep the aligned patches connected to the Base Text loss. Only cache writes detach.
             logits = logit_scale * aligned_agg @ text_features.t()
         else:
             logits = logit_scale * img_norm_features @ text_features.t()

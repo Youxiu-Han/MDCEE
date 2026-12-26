@@ -250,11 +250,7 @@ def main_worker(gpu, ngpus_per_node, args):
 
     # If args.resume, load checkpoints from args.load_path
     if args.resume and os.path.exists(args.load_path):
-        try:
-            model.load_model(args.load_path)
-        except:
-            logger.info("Fail to resume load path {}".format(args.load_path))    
-            args.resume = False
+        model.load_model(args.load_path)
     else:
         logger.info("Resume load path {} does not exist".format(args.load_path))
 

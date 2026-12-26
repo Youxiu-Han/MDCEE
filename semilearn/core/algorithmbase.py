@@ -145,8 +145,7 @@ class AlgorithmBase:
         self.tb_log = tb_log
         self.print_fn = print if logger is None else logger.info
         self.ngpus_per_node = torch.cuda.device_count()
-        self.loss_scaler_1 = GradScaler()
-        self.loss_scaler_2 = GradScaler()
+        self.loss_scaler = GradScaler(enabled=self.use_amp)
         self.amp_cm = autocast if self.use_amp else contextlib.nullcontext
         self.gpu = args.gpu
         self.rank = args.rank
@@ -169,13 +168,11 @@ class AlgorithmBase:
         # build data loader
         self.loader_dict = self.set_data_loader()
 
-        # cv, nlp, speech builder different arguments
-        # self.model = self.set_model()
-        # self.ema_model = self.set_ema_model()
-        self.model_1 = self.set_model()['model_1']
-        self.model_2 = self.set_model()['model_2']
-        self.ema_model_1 = self.set_ema_model()['ema_model_1']
-        self.ema_model_2 = self.set_ema_model()['ema_model_2']
+        # Keep each pair together so references shared by its two branches survive.
+        models = self.set_model()
+        self.model_1, self.model_2 = models['model_1'], models['model_2']
+        ema_models = self.set_ema_model()
+        self.ema_model_1, self.ema_model_2 = ema_models['ema_model_1'], ema_models['ema_model_2']
 
         # build optimizer and scheduler
         self.optimizer, self.scheduler = self.set_optimizer()
@@ -284,14 +281,17 @@ class AlgorithmBase:
     #     return optimizer, scheduler
     def set_optimizer(self):
         self.print_fn("Create optimizer and scheduler")
-        optimizer_dict = {
-            # 'v_prompt_learner': get_optimizer(self.v_prompt_learner, self.args.optim, self.args.lr, self.args.momentum, self.args.weight_decay,
-            #                                    self.args.layer_decay),
-            'model_1': get_optimizer(self.model_1, self.args.optim, self.args.lr, self.args.momentum, self.args.weight_decay,
-                                  self.args.layer_decay),
-            'model_2': get_optimizer(self.model_2, self.args.optim, self.args.lr, self.args.momentum, self.args.weight_decay,
-                                  self.args.layer_decay)
-            }
+        # Keep YAML-specific scalar types out of optimizer and scheduler checkpoints.
+        def make_optimizer(model):
+            return get_optimizer(model, self.args.optim, float(self.args.lr), float(self.args.momentum),
+                                 float(self.args.weight_decay), float(self.args.layer_decay))
+
+        optimizer_dict = {'model_1': make_optimizer(self.model_1), 'model_2': make_optimizer(self.model_2)}
+        # Both losses contribute gradients, but only Model 2 steps shared parameters.
+        owned_by_second = {p for group in optimizer_dict['model_2'].param_groups for p in group['params']}
+        for group in optimizer_dict['model_1'].param_groups:
+            group['params'] = [p for p in group['params'] if p not in owned_by_second]
+
         scheduler_dict = {
             'model_1': get_cosine_schedule_with_warmup(optimizer_dict['model_1'],
                                                     self.num_train_iter,
@@ -422,8 +422,9 @@ class AlgorithmBase:
                 batches.append(logits.float().cpu())
                 targets.append(data['y_lb'].cpu())
         finally:
-            self.ema_1.restore()
+            # Unwind in reverse order: the first swap saved the live shared weights.
             self.ema_2.restore()
+            self.ema_1.restore()
             self.model_1.train(modes[0])
             self.model_2.train(modes[1])
 
@@ -474,12 +475,11 @@ class AlgorithmBase:
             'optimizer_2': self.optimizer['model_2'].state_dict(),
             'scheduler_1': self.scheduler['model_1'].state_dict(),
             'scheduler_2': self.scheduler['model_2'].state_dict(),
-            'loss_scaler_1': self.loss_scaler_1.state_dict(),
-            'loss_scaler_2': self.loss_scaler_2.state_dict(),
+            'loss_scaler': self.loss_scaler.state_dict(),
             'epoch': self.epoch + 1,
             'it': self.it + 1,
             'best_it': self.best_it,
-            'best_eval_acc': self.best_eval_acc,
+            'best_eval_acc': float(self.best_eval_acc),
         }
         return save_dict
 
@@ -508,6 +508,9 @@ class AlgorithmBase:
         # self.best_eval_acc = checkpoint['best_eval_acc']
         # self.print_fn('model loaded')
         checkpoint = torch.load(load_path, map_location='cpu')
+        if 'loss_scaler' not in checkpoint:
+            raise ValueError("Cannot resume a two-scaler checkpoint with separate cache optimizers. "
+                             "Start a new run or migrate the checkpoint first.")
         self.model_1.load_state_dict(checkpoint['model_1'])
         self.model_2.load_state_dict(checkpoint['model_2'])
         self.ema_model_1.load_state_dict(checkpoint['ema_model_1'])
@@ -516,8 +519,7 @@ class AlgorithmBase:
         self.optimizer['model_2'].load_state_dict(checkpoint['optimizer_2'])
         self.scheduler['model_1'].load_state_dict(checkpoint['scheduler_1'])
         self.scheduler['model_2'].load_state_dict(checkpoint['scheduler_2'])
-        self.loss_scaler_1.load_state_dict(checkpoint['loss_scaler_1'])
-        self.loss_scaler_2.load_state_dict(checkpoint['loss_scaler_2'])
+        self.loss_scaler.load_state_dict(checkpoint['loss_scaler'])
         self.epoch = checkpoint['epoch']
         self.it = checkpoint['it']
         self.best_it = checkpoint['best_it']
