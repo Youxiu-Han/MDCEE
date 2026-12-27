@@ -403,7 +403,7 @@ class AlgorithmBase:
     @torch.no_grad()
     def evaluate(self, eval_dest='eval', return_logits=False):
         """Use one ensemble prediction per image for ID accuracy and MSP AUROC."""
-        targets, batches = [], []
+        targets, batches, confidences, predictions = [], [], [], []
         modes = self.model_1.training, self.model_2.training
         self.model_1.eval()
         self.model_2.eval()
@@ -419,7 +419,12 @@ class AlgorithmBase:
                 out1 = self.model_1(x, labels=None, use_enhanced_text=False, update_cache=False)
                 out2 = self.model_2(x, labels=None, use_enhanced_text=True, update_cache=False)
                 logits = (out1['logits'] + out2['logits']) / 2
-                batches.append(logits.float().cpu())
+                if logits.shape[1] != self.num_classes or not torch.isfinite(logits).all():
+                    raise ValueError("Expected finite logits for each ID class")
+                confidences.append(logits.softmax(dim=-1).max(dim=-1).values.cpu())
+                predictions.append(logits.argmax(dim=-1).cpu())
+                if return_logits:
+                    batches.append(logits.cpu())
                 targets.append(data['y_lb'].cpu())
         finally:
             # Unwind in reverse order: the first swap saved the live shared weights.
@@ -428,11 +433,8 @@ class AlgorithmBase:
             self.model_1.train(modes[0])
             self.model_2.train(modes[1])
 
-        logits = torch.cat(batches)
-        if logits.shape[1] != self.num_classes or not torch.isfinite(logits).all():
-            raise ValueError("Expected finite logits for each ID class")
-        confidence = logits.softmax(dim=1).amax(dim=1).numpy()
-        closed_pred = logits.argmax(dim=1).numpy()
+        confidence = torch.cat(confidences).numpy()
+        closed_pred = torch.cat(predictions).numpy()
         labels = torch.cat(targets).numpy()
         known = (labels >= 0) & (labels < self.num_classes)
         if not known.any() or known.all():
@@ -447,7 +449,7 @@ class AlgorithmBase:
             eval_dest + '/auroc': auroc,
         }
         if return_logits:
-            eval_dict[eval_dest + '/logits'] = logits.numpy()
+            eval_dict[eval_dest + '/logits'] = torch.cat(batches).float().numpy()
         return eval_dict
 
     def get_save_dict(self):

@@ -1,5 +1,3 @@
-Code for "Memory-Driven Contrastive Embedding Enhancement for Fine-Grained Open-Set Semi-Supervised Learning", built on the `semilearn` training framework. The main algorithm see `semilearn/algorithms/textmatch/`). Vision–language components are configured via CLIP options in the YAML files.
-
 ## Requirements
 
 - Python 3
