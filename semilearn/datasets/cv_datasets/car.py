@@ -383,7 +383,7 @@ def get_car196(args, alg):
                             )
     
     eval_dset = CAR196Datetset(root=path, 
-                            flist="test_all_diy.txt",
+                            flist="test_all.txt",
                             train=False,
                             transform=transform_val, 
                             is_ulb=False, 

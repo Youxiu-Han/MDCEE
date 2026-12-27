@@ -450,7 +450,7 @@ def get_dog120(args, alg):
                             alg=alg
                             )
     eval_dset = DOG120Datetset(root=path, 
-                            flist="test_all_diy.txt",
+                            flist="test_all.txt",
                             train=False,
                             transform=transform_val, 
                             is_ulb=False, 

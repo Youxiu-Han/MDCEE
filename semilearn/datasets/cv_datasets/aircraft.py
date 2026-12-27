@@ -390,7 +390,7 @@ def get_aircraft100(args, alg):
                             alg=alg
                             )
     eval_dset = AIRCRAFT100Datetset(root=path, 
-                            flist="test_all_diy.txt",
+                            flist="test_all.txt",
                             train=False,
                             transform=transform_val, 
                             is_ulb=False, 
