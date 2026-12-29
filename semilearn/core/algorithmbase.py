@@ -440,7 +440,7 @@ class AlgorithmBase:
             raise ValueError("Open-set evaluation requires both ID and OOD samples")
         top1 = accuracy_score(labels[known], closed_pred[known])
         auroc = get_measures(confidence[known], confidence[~known])
-        rejection_threshold = 0.3 # With reference to CFSG-CLIP.
+        rejection_threshold = 0.3 # Following CFSG-CLIP.
         open_targets = np.where(known, labels, self.num_classes)
         reject = confidence.astype(np.float32, copy=False) < rejection_threshold
         open_pred = np.where(reject, self.num_classes, closed_pred)
