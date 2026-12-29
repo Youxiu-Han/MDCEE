@@ -155,7 +155,6 @@ class AlgorithmBase:
         # common model related parameters
         self.epoch = 0
         self.it = 0
-        self.best_eval_acc, self.best_it = 0.0, 0
         self.bn_controller = Bn_Controller()
         self.net_builder = net_builder
         # self.ema = None
@@ -402,7 +401,7 @@ class AlgorithmBase:
       
     @torch.no_grad()
     def evaluate(self, eval_dest='eval', return_logits=False):
-        """Use one ensemble prediction per image for ID accuracy and MSP AUROC."""
+        """Evaluate ID accuracy, open-set balanced accuracy and AUROC from the same logits."""
         targets, batches, confidences, predictions = [], [], [], []
         modes = self.model_1.training, self.model_2.training
         self.model_1.eval()
@@ -439,13 +438,22 @@ class AlgorithmBase:
         known = (labels >= 0) & (labels < self.num_classes)
         if not known.any() or known.all():
             raise ValueError("Open-set evaluation requires both ID and OOD samples")
-        # Checkpoint selection still uses closed-set accuracy on ID samples.
         top1 = accuracy_score(labels[known], closed_pred[known])
         auroc = get_measures(confidence[known], confidence[~known])
-        print("top1:", top1, "auroc:", auroc)
+        # Use the CFSG-CLIP evaluation setting as a reference.
+        rejection_threshold = 0.3
+        open_targets = np.where(known, labels, self.num_classes)
+        reject = confidence.astype(np.float32, copy=False) < rejection_threshold
+        open_pred = np.where(reject, self.num_classes, closed_pred)
+        balanced_acc = recall_score(
+            open_targets, open_pred, labels=np.arange(self.num_classes + 1),
+            average='macro', zero_division=0,
+        )
+        print("top1:", top1, "balanced_acc:", balanced_acc, "auroc:", auroc)
         eval_dict = {
             eval_dest + '/loss': 0.0,
             eval_dest + '/top-1-acc': top1,
+            eval_dest + '/balanced_acc': balanced_acc,
             eval_dest + '/auroc': auroc,
         }
         if return_logits:
@@ -465,8 +473,6 @@ class AlgorithmBase:
         #     'loss_scaler': self.loss_scaler.state_dict(),
         #     'epoch': self.epoch + 1,
         #     'it': self.it + 1,
-        #     'best_it': self.best_it,
-        #     'best_eval_acc': self.best_eval_acc,
         # }
         save_dict = {
             'model_1': self.model_1.state_dict(),
@@ -480,8 +486,6 @@ class AlgorithmBase:
             'loss_scaler': self.loss_scaler.state_dict(),
             'epoch': self.epoch + 1,
             'it': self.it + 1,
-            'best_it': self.best_it,
-            'best_eval_acc': float(self.best_eval_acc),
         }
         return save_dict
 
@@ -506,8 +510,6 @@ class AlgorithmBase:
         # self.loss_scaler.load_state_dict(checkpoint['loss_scaler'])
         # self.epoch = checkpoint['epoch']
         # self.it = checkpoint['it']
-        # self.best_it = checkpoint['best_it']
-        # self.best_eval_acc = checkpoint['best_eval_acc']
         # self.print_fn('model loaded')
         checkpoint = torch.load(load_path, map_location='cpu')
         if 'loss_scaler' not in checkpoint:
@@ -524,8 +526,6 @@ class AlgorithmBase:
         self.loss_scaler.load_state_dict(checkpoint['loss_scaler'])
         self.epoch = checkpoint['epoch']
         self.it = checkpoint['it']
-        self.best_it = checkpoint['best_it']
-        self.best_eval_acc = checkpoint['best_eval_acc']
         self.print_fn('model loaded')
         return checkpoint
 
