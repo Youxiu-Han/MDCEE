@@ -31,7 +31,6 @@ def get_net_builder(net_name, from_name: bool):
         else:
             return nets.__dict__[net_name]
     else:
-        # TODO: fix bug here
         import semilearn.nets as nets
         builder = getattr(nets, net_name)
         return builder

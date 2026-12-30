@@ -7,7 +7,6 @@ import torch.distributed as dist
 from semilearn.datasets.samplers import DistributedSampler
 from io import BytesIO
 
-# TODO: better way
 base_dir = os.path.dirname(os.path.dirname(os.path.dirname(__file__)))
 
 

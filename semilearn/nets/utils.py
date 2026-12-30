@@ -25,7 +25,6 @@ def load_checkpoint(model, checkpoint_path):
         if key.startswith('module'):
             key = '.'.join(key.split('.')[1:])
         
-        # TODO: better ways
         if key.startswith('fc') or key.startswith('classifier') or key.startswith('mlp') or key.startswith('head'):
             continue
             
@@ -119,7 +118,6 @@ def param_groups_layer_decay(
     param_groups = {}
 
     if hasattr(model, 'group_matcher'):
-        # FIXME interface needs more work
         layer_map = group_parameters(model, model.group_matcher(coarse=False), reverse=True)
     else:
         # fallback
@@ -159,7 +157,6 @@ def param_groups_layer_decay(
         param_group_names[group_name]["param_names"].append(name)
         param_groups[group_name]["params"].append(param)
 
-    # FIXME temporary output to debug new feature
     # print("parameter groups: \n%s" % json.dumps(param_group_names, indent=2))
 
     return list(param_groups.values())

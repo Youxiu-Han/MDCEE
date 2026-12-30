@@ -97,7 +97,6 @@ class DistAlignQueueHook(Hook):
     
     @torch.no_grad()
     def update_p(self, algorithm, probs_x_ulb, probs_x_lb):
-        # TODO: think better way?
         # check device
         if not self.p_target.is_cuda:
             self.p_target = self.p_target.to(probs_x_ulb.device)
