@@ -257,7 +257,6 @@ def main_worker(gpu, ngpus_per_node, args):
         logger.info(("Warmup stage"))
         model.warmup()
 
-    # START TRAINING of FixMatch
     logger.info("Model training")
     model.train()
 
